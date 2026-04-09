@@ -1,0 +1,31 @@
+---
+- name: Tear down Ansible demo resources
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    cloud_name: pcd
+    vm_name: ansible-demo-vm
+    key_name: ansible-demo-key
+    security_group_name: ansible-demo-sg
+
+  tasks:
+    - name: Delete VM
+      openstack.cloud.server:
+        cloud: "{{ cloud_name }}"
+        name: "{{ vm_name }}"
+        state: absent
+        wait: true
+
+    - name: Delete key pair
+      openstack.cloud.keypair:
+        cloud: "{{ cloud_name }}"
+        name: "{{ key_name }}"
+        state: absent
+
+    - name: Delete security group
+      openstack.cloud.security_group:
+        cloud: "{{ cloud_name }}"
+        name: "{{ security_group_name }}"
+        state: absent
