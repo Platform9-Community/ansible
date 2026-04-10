@@ -1,0 +1,35 @@
+---
+# Creates a snapshot of an existing VM on Private Cloud Director.
+# Equivalent to taking a VM snapshot in vSphere before a risky change.
+# The snapshot is stored as an image in the PCD image library and can
+# be used to restore the VM to this state.
+- name: Snapshot a VM on Private Cloud Director
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    cloud_name: pcd
+    vm_name: my-vm
+    snapshot_name: "{{ vm_name }}-snapshot-{{ lookup('pipe', 'date +%Y%m%d-%H%M%S') }}"
+
+  tasks:
+    - name: Create VM snapshot  # noqa: command-instead-of-module
+      # openstack.cloud.server_action removed 'action: image' in v2.x with no
+      # replacement module. The openstack CLI maps to the same Nova
+      # createImage API and is the correct tool for this operation.
+      # -f json returns the image details including ID directly from the
+      # create command, avoiding a separate lookup that may fail due to
+      # Glance indexing lag.
+      ansible.builtin.command:
+        cmd: openstack --os-cloud "{{ cloud_name }}" server image create --name "{{ snapshot_name }}" --wait -f json "{{ vm_name }}"
+      register: snapshot_result
+      changed_when: true
+
+    - name: Parse snapshot details from create output
+      ansible.builtin.set_fact:
+        snapshot_details: "{{ snapshot_result.stdout | from_json }}"
+
+    - name: Show snapshot details
+      ansible.builtin.debug:
+        msg: "Snapshot created: {{ snapshot_details.name }} (ID: {{ snapshot_details.id }}, status: {{ snapshot_details.status }})"

@@ -1,0 +1,192 @@
+---
+# Applies a basic security hardening baseline to an Ubuntu VM.
+# Run this after provisioning a new VM -- equivalent to applying a
+# vSphere post-deploy customization script or a hardening runbook.
+#
+# What this covers:
+#   - SSH hardening (disable root login, disable password auth)
+#   - UFW firewall configuration
+#   - Unattended security upgrades
+#   - Disabling unused services
+#   - Setting a post-login message of the day (MOTD)
+#
+# Prerequisites: target VM must be reachable via SSH and have a
+# sudo-capable user. Pass your target host with -i or use an
+# inventory file.
+- name: Harden an Ubuntu VM
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars:
+    ssh_port: 22
+    allowed_ssh_cidrs:
+      - "0.0.0.0/0"
+    login_banner: |
+      Authorized access only. All activity may be monitored and reported.
+
+  tasks:
+    - name: Verify target is Ubuntu
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['distribution'] == "Ubuntu"
+        fail_msg: >-
+          This playbook targets Ubuntu only. Detected:
+          {{ ansible_facts['distribution'] }}
+          {{ ansible_facts['distribution_version'] }}. Stopping to avoid
+          applying Ubuntu-specific hardening to an unsupported OS.
+        success_msg: "Ubuntu {{ ansible_facts['distribution_version'] }} detected. Proceeding."
+
+    - name: Update apt cache
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Install required packages
+      ansible.builtin.apt:
+        name:
+          - ufw
+          - unattended-upgrades
+          - apt-listchanges
+        state: present
+
+    # --- SSH hardening ---
+
+    - name: Disable SSH root login
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^#?PermitRootLogin'
+        line: 'PermitRootLogin no'
+        state: present
+      notify: Restart sshd
+
+    - name: Disable SSH password authentication
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^#?PasswordAuthentication'
+        line: 'PasswordAuthentication no'
+        state: present
+      notify: Restart sshd
+
+    - name: Disable empty passwords
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^#?PermitEmptyPasswords'
+        line: 'PermitEmptyPasswords no'
+        state: present
+      notify: Restart sshd
+
+    - name: Set SSH login grace time
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^#?LoginGraceTime'
+        line: 'LoginGraceTime 30'
+        state: present
+      notify: Restart sshd
+
+    - name: Set max auth tries
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^#?MaxAuthTries'
+        line: 'MaxAuthTries 3'
+        state: present
+      notify: Restart sshd
+
+    # --- Login banner (MOTD) ---
+    # Ubuntu cloud images use UsePAM yes by default, which makes the sshd
+    # Banner directive unreliable for pre-auth display. Writing the banner
+    # to /etc/motd is the reliable approach -- it is displayed after
+    # successful authentication via the PAM motd session module, which is
+    # enabled by default on Ubuntu.
+
+    - name: Set login banner in /etc/motd
+      ansible.builtin.copy:
+        content: "{{ login_banner }}"
+        dest: /etc/motd
+        owner: root
+        group: root
+        mode: '0644'
+
+    # --- Firewall ---
+
+    - name: Set UFW default incoming policy to deny
+      community.general.ufw:
+        default: deny
+        direction: incoming
+
+    - name: Set UFW default outgoing policy to allow
+      community.general.ufw:
+        default: allow
+        direction: outgoing
+
+    - name: Allow SSH through UFW
+      community.general.ufw:
+        rule: allow
+        port: "{{ ssh_port }}"
+        proto: tcp
+
+    - name: Enable UFW
+      community.general.ufw:
+        state: enabled
+
+    # --- Automatic security updates ---
+
+    - name: Configure unattended upgrades
+      ansible.builtin.copy:
+        dest: /etc/apt/apt.conf.d/50unattended-upgrades
+        content: |
+          Unattended-Upgrade::Allowed-Origins {
+              "${distro_id}:${distro_codename}-security";
+          };
+          Unattended-Upgrade::AutoFixInterruptedDpkg "true";
+          Unattended-Upgrade::Remove-Unused-Dependencies "true";
+          Unattended-Upgrade::Automatic-Reboot "false";
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Enable automatic updates
+      ansible.builtin.copy:
+        dest: /etc/apt/apt.conf.d/20auto-upgrades
+        content: |
+          APT::Periodic::Update-Package-Lists "1";
+          APT::Periodic::Unattended-Upgrade "1";
+        owner: root
+        group: root
+        mode: '0644'
+
+    # --- Disable unused services ---
+
+    # Gather service facts so we can skip gracefully if a service is not
+    # installed, rather than using ignore_errors which masks real failures.
+    - name: Gather service facts
+      ansible.builtin.service_facts:
+
+    - name: Disable and stop cups (printing)
+      ansible.builtin.systemd:
+        name: cups
+        state: stopped
+        enabled: false
+      when: "'cups.service' in ansible_facts.services"
+
+    - name: Disable and stop avahi-daemon (mDNS)
+      ansible.builtin.systemd:
+        name: avahi-daemon
+        state: stopped
+        enabled: false
+      when: "'avahi-daemon.service' in ansible_facts.services"
+
+    - name: Show hardening summary
+      ansible.builtin.debug:
+        msg:
+          - "SSH hardening applied"
+          - "Login banner set in /etc/motd (displayed after login)"
+          - "UFW firewall enabled (deny incoming, allow SSH)"
+          - "Automatic security updates configured"
+          - "Unused services disabled"
+
+  handlers:
+    - name: Restart sshd
+      ansible.builtin.systemd:
+        name: sshd
+        state: restarted

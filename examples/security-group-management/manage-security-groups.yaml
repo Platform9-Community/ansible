@@ -1,0 +1,117 @@
+---
+# Creates and manages security groups and rules on Private Cloud Director.
+# Equivalent to managing NSX distributed firewall rules or vSphere port
+# group security policies.
+#
+# This playbook is idempotent -- run it repeatedly and it will only
+# make changes when the desired state differs from actual state. Add,
+# remove, or modify rules in the vars section and re-run to converge.
+- name: Manage security groups on Private Cloud Director
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    cloud_name: pcd
+
+    # Define your security groups here.
+    # Each group has a name, description, and list of rules.
+    # Supported protocols: tcp, udp, icmp
+    # Direction: ingress or egress
+    security_groups:
+      - name: web-sg
+        description: "Web tier: allow HTTP, HTTPS, and SSH"
+        rules:
+          - protocol: tcp
+            port_range_min: 22
+            port_range_max: 22
+            remote_ip_prefix: "0.0.0.0/0"
+            direction: ingress
+          - protocol: tcp
+            port_range_min: 80
+            port_range_max: 80
+            remote_ip_prefix: "0.0.0.0/0"
+            direction: ingress
+          - protocol: tcp
+            port_range_min: 443
+            port_range_max: 443
+            remote_ip_prefix: "0.0.0.0/0"
+            direction: ingress
+          - protocol: icmp
+            remote_ip_prefix: "0.0.0.0/0"
+            direction: ingress
+
+      - name: db-sg
+        description: "DB tier: allow SSH and MySQL from web tier only"
+        rules:
+          - protocol: tcp
+            port_range_min: 22
+            port_range_max: 22
+            remote_ip_prefix: "0.0.0.0/0"
+            direction: ingress
+          - protocol: tcp
+            port_range_min: 3306
+            port_range_max: 3306
+            remote_ip_prefix: "0.0.0.0/0"
+            direction: ingress
+
+      - name: ops-sg
+        description: "Operations: allow SSH and monitoring ports"
+        rules:
+          - protocol: tcp
+            port_range_min: 22
+            port_range_max: 22
+            remote_ip_prefix: "0.0.0.0/0"
+            direction: ingress
+          - protocol: tcp
+            port_range_min: 9100
+            port_range_max: 9100
+            remote_ip_prefix: "0.0.0.0/0"
+            direction: ingress
+          - protocol: icmp
+            remote_ip_prefix: "0.0.0.0/0"
+            direction: ingress
+
+  tasks:
+    - name: Create security groups
+      openstack.cloud.security_group:
+        cloud: "{{ cloud_name }}"
+        name: "{{ item.name }}"
+        description: "{{ item.description }}"
+        state: present
+      loop: "{{ security_groups }}"
+      register: sg_create_result
+
+    - name: Apply security group rules
+      openstack.cloud.security_group_rule:
+        cloud: "{{ cloud_name }}"
+        security_group: "{{ item.0.name }}"
+        protocol: "{{ item.1.protocol }}"
+        port_range_min: "{{ item.1.port_range_min | default(omit) }}"
+        port_range_max: "{{ item.1.port_range_max | default(omit) }}"
+        remote_ip_prefix: "{{ item.1.remote_ip_prefix }}"
+        direction: "{{ item.1.direction }}"
+        state: present
+      loop: "{{ security_groups | subelements('rules') }}"
+      loop_control:
+        label: "{{ item.0.name }} - {{ item.1.protocol }} {{ item.1.port_range_min | default('') }}"
+      # In check mode, newly created groups don't exist yet so the rules
+      # task would fail. Skip only when check mode AND groups are new.
+      when: not (ansible_check_mode and sg_create_result.changed)
+
+    - name: Gather security group info
+      openstack.cloud.security_group_info:
+        cloud: "{{ cloud_name }}"
+        name: "{{ item.name }}"
+      loop: "{{ security_groups }}"
+      register: sg_info
+      when: not ansible_check_mode
+
+    - name: Show security group summary
+      ansible.builtin.debug:
+        msg: "{{ item.security_groups[0].name }}: {{ item.security_groups[0].security_group_rules | length }} rules"
+      # Use an empty list in check mode so loop_control.label is never
+      # templated against skipped (incompatible) sg_info results.
+      loop: "{{ [] if ansible_check_mode else sg_info.results }}"
+      loop_control:
+        label: "{{ item.security_groups[0].name }}"

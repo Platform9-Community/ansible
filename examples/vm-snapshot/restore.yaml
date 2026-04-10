@@ -1,0 +1,72 @@
+---
+# Restores a VM from a snapshot image on Private Cloud Director.
+# The restored VM will receive a new IP address and MAC address -- IP
+# preservation is not reliably achievable because Neutron does not allow
+# claiming a fixed IP while the original VM still holds it, and deleting
+# the VM first releases the IP back to the subnet pool with no guarantee
+# it will be reassigned.
+#
+# Note: This is a destructive operation. The existing VM is deleted before
+# the new one is created. Ensure the snapshot is valid before running.
+- name: Restore a VM from a snapshot on Private Cloud Director
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    cloud_name: pcd
+    vm_name: my-vm
+    snapshot_name: my-vm-snapshot-20240101-120000
+    flavor_name: m1.medium.vol
+    network_name: vmnet
+    security_group_name: my-sg
+    # key_name is optional. The SSH key is already embedded in the snapshot
+    # image from the original VM's provisioning. Specifying it here causes
+    # cloud-init to re-inject it on first boot, which is harmless and useful
+    # as a safety net if the original key injection was incomplete.
+    # Remove or leave empty to skip key injection on restore.
+    key_name: my-key
+
+  tasks:
+    - name: Verify snapshot image exists before proceeding  # noqa: command-instead-of-module
+      # openstack.cloud.image_info lookup by name is unreliable against some
+      # PCD versions. Using the CLI directly is consistent with how snapshots
+      # are created in this example set.
+      ansible.builtin.command:
+        cmd: openstack --os-cloud "{{ cloud_name }}" image show "{{ snapshot_name }}" -f json
+      register: snapshot_check
+      changed_when: false
+      failed_when: snapshot_check.rc != 0
+
+    - name: Delete existing VM
+      openstack.cloud.server:
+        cloud: "{{ cloud_name }}"
+        name: "{{ vm_name }}"
+        state: absent
+        wait: true
+
+    - name: Deploy new VM from snapshot image
+      openstack.cloud.server:
+        cloud: "{{ cloud_name }}"
+        name: "{{ vm_name }}"
+        image: "{{ snapshot_name }}"
+        flavor: "{{ flavor_name }}"
+        key_name: "{{ key_name | default(omit) }}"
+        security_groups:
+          - "{{ security_group_name }}"
+        network: "{{ network_name }}"
+        boot_from_volume: true
+        volume_size: 20
+        terminate_volume: true
+        wait: true
+        timeout: 300
+        state: present
+      register: vm_result
+
+    - name: Set VM IP fact
+      ansible.builtin.set_fact:
+        vm_ip: "{{ vm_result.server.addresses[network_name][0].addr }}"
+
+    - name: Show restored VM details
+      ansible.builtin.debug:
+        msg: "VM restored from snapshot '{{ snapshot_name }}'. New IP: {{ vm_ip }}"

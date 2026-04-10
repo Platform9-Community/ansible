@@ -1,0 +1,20 @@
+# Ansible
+*.retry
+.vault_pass
+vault_password_file
+
+# Secrets
+*.pem
+*.key
+*.env
+.env*
+secrets/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editors
+.idea/
+.vscode/
+*.swp

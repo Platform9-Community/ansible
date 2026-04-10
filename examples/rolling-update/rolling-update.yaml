@@ -1,0 +1,80 @@
+---
+# Applies OS updates to a fleet of VMs in rolling batches.
+# Uses Ansible's serial keyword to update one batch at a time,
+# pausing between batches to allow verification.
+#
+# Maps to vSphere Update Manager workflows: instead of updating
+# all VMs simultaneously and risking a full outage, this updates
+# a configurable percentage of the fleet at a time.
+#
+# Can be run against a single host with -i "10.0.0.1," or against
+# a fleet using an inventory file. See README for examples.
+- name: Rolling OS update for PCD VM fleet
+  hosts: all
+  become: true
+  gather_facts: true
+  serial: "{{ batch_size | default('30%') }}"
+  max_fail_percentage: "{{ max_fail_percentage | default(0) }}"
+
+  vars:
+    reboot_after_update: false
+    reboot_timeout: 300
+    pause_between_batches: 0
+
+  tasks:
+    - name: Verify target is Ubuntu
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['distribution'] == "Ubuntu"
+        fail_msg: >-
+          This playbook targets Ubuntu only. Detected:
+          {{ ansible_facts['distribution'] }}
+          {{ ansible_facts['distribution_version'] }}. Stopping to avoid
+          applying Ubuntu-specific update commands to an unsupported OS.
+        success_msg: "Ubuntu {{ ansible_facts['distribution_version'] }} detected. Proceeding."
+
+    - name: Update apt cache
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 0
+
+    # noqa: command-instead-of-module - apt module has no dry-run option
+    - name: Check for available upgrades
+      ansible.builtin.command:
+        cmd: apt-get upgrade --dry-run
+      register: upgrade_check
+      changed_when: false
+      check_mode: false
+
+    - name: Show pending upgrades
+      ansible.builtin.debug:
+        msg: "{{ ansible_facts['hostname'] }}: {{ upgrade_check.stdout_lines | select('match', '^[0-9]+ upgraded') | list }}"
+
+    - name: Apply upgrades
+      ansible.builtin.apt:
+        upgrade: dist
+        update_cache: false
+        only_upgrade: true
+      register: upgrade_result
+
+    - name: Check if reboot is required
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      register: reboot_required
+
+    - name: Reboot if required and reboot_after_update is true
+      ansible.builtin.reboot:
+        reboot_timeout: "{{ reboot_timeout }}"
+      when:
+        - reboot_required.stat.exists
+        - reboot_after_update | bool
+
+    - name: Show update result
+      ansible.builtin.debug:
+        msg: "{{ ansible_facts['hostname'] }}: update complete. Reboot required: {{ reboot_required.stat.exists }}"
+
+    - name: Pause between batches
+      ansible.builtin.pause:
+        seconds: "{{ pause_between_batches }}"
+      when: pause_between_batches | int > 0
+      run_once: true # noqa: run-once - intentional: pause once per batch, not once per host
